@@ -33,10 +33,26 @@
       "GROUPS_START",
       "TREND_START",
       "TREND",
-      "LOWEST"
+      "LOWEST",
+      "MACHINES",
+      "MACHINES_AT",
+      "BLOCKED_SINCE",
+      "CHECKED"
     ],
     "resources": {
       "media": []
-    }
+    },
+    "usesPermissions": [
+      {
+        "name": "Internet",
+        "parameters": {
+          "domains": [
+            "api.codescene.io",
+            "github.com",
+            "raw.githubusercontent.com"
+          ]
+        }
+      }
+    ]
   }
 }

@@ -5,18 +5,44 @@ Health 10. Up and Down change the screen, Select fetches the numbers again.
 
 1. **GTA3 Uplift**: the share of the lines that are in files at 10, the number of those
    files, and the average weighted by lines
-2. **Trend**: the average in every analysis since the campaign began
-3. **Files**: how many files are at 10, 9 to 10, 4 to 9 and below 4, at the start and now
-4. **Lowest**: the five files with the lowest score
+2. **Machines**: the last refactoring step each machine has pushed to GitHub, with the
+   file's score before and after. For the desktop, which tests for the others, the last
+   commit. Green means less than 2 hours old.
+3. **Trend**: the average in every analysis since the campaign began
+4. **Files**: how many files are at 10, 9 to 10, 4 to 9 and below 4, at the start and now
+5. **Lowest**: the five files with the lowest score
 
 Files are counted as on the campaign's dashboard: those already at 10 before the campaign,
 the test harness and the files that no machine can compile are left out. CodeScene analyzes
 `master`, so work that is not merged yet is missing, and the numbers change only after a
 new analysis.
 
-The phone asks CodeScene's API directly, so no PC is needed. The first time, it fetches
+The phone asks CodeScene's API and GitHub directly, so no PC is needed. The first time, it fetches
 every analysis since the start, about 10 MB. It keeps the results and later fetches only
 new analyses.
+
+## Buzzing
+
+The watch opens the app every 30 minutes from 9:00 to 21:30, checks for news, and closes it
+again. It never buzzes from 22:00 to 9:00: news from the night waits until 9:00.
+
+- Every 10th file that reaches 10: a short buzz.
+- A machine is blocked and needs a person: a long, strong buzz, once for each block. The
+  machine turns red on the Machines screen.
+
+The app learns about blocked machines from `status.json` on the branch `campaign/status` of
+`mrksbrg/gta3-decomp`. Whoever runs the campaign has to keep it up to date:
+
+```json
+{ "blocked": [{ "lane": "mac", "since": 1798376000, "what": "Disk is full, free some space" }] }
+```
+
+- `lane`: `lap1`, `lap2`, `mac` or `win`
+- `since`: when the block began, in Unix seconds. Keep it while the same block lasts: a
+  later time makes the watch buzz again.
+- `what`: what the person has to do, in at most 37 characters. The file is public.
+
+When nothing is blocked, the list is empty.
 
 ## Set up
 

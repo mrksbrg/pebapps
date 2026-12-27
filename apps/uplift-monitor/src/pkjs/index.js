@@ -1,5 +1,6 @@
 // Works out from CodeScene's file scores how far the game code has come toward the goal,
 // now and in every analysis since the campaign began, and passes it to the watch.
+var getMachines = require('./machines');
 var settingsUrl = require('./settings');
 
 var ANALYSES_URL = 'https://api.codescene.io/v2/projects/87738/analyses'; // _GTA3-uplift
@@ -194,13 +195,31 @@ function loadSaved() {
   }
 }
 
-function refresh() {
+function refreshMachines(callback) {
+  getMachines(function(machines) {
+    if (machines) {
+      send({
+        MACHINES: machines.lines,
+        MACHINES_AT: Math.floor(Date.now() / 1000),
+        BLOCKED_SINCE: machines.blockedSince
+      });
+    } else {
+      // The watch keeps the old ones, and shows when they were fetched.
+      console.log('GitHub gave no machines');
+    }
+    callback();
+  });
+}
+
+function refreshHealth(callback) {
   if (refreshing) {
+    callback();
     return;
   }
   var token = localStorage.getItem(TOKEN_KEY);
   if (!token) {
     send({ ERROR: 'Add token in phone app' });
+    callback();
     return;
   }
   var saved = loadSaved();
@@ -211,6 +230,7 @@ function refresh() {
     if (error) {
       send({ ERROR: error });
     }
+    callback();
   }
 
   function save() {
@@ -293,6 +313,18 @@ function refresh() {
       });
     });
   });
+}
+
+function refresh() {
+  var left = 2;
+  function done() {
+    if (--left === 0) {
+      // Now the watch decides whether to buzz, and closes the app if it only opened to check.
+      send({ CHECKED: 1 });
+    }
+  }
+  refreshMachines(done);
+  refreshHealth(done);
 }
 
 Pebble.addEventListener('ready', refresh);

@@ -3,6 +3,10 @@
 // Raise the keys when Progress or the text of the lowest files change: they are saved as is.
 #define PERSIST_KEY_PROGRESS 3
 #define PERSIST_KEY_LOWEST 4
+#define PERSIST_KEY_MACHINES 5
+#define PERSIST_KEY_MACHINES_AT 6
+#define PERSIST_KEY_MILESTONE 7
+#define PERSIST_KEY_BLOCKED_SEEN 8
 #define MARGIN 8
 #define CONTENT_TOP 34
 #define RING_SIZE 112
@@ -11,11 +15,26 @@
 #define CHART_HEIGHT 84
 #define MAX_TREND_POINTS 40
 #define TREND_UNIT_S 600
+#define RECENT_S (2 * 60 * 60)
+#define MILESTONE_FILES 10
+#define DAY_START_HOUR 9  // no checks and no buzzing outside the day
+#define DAY_END_HOUR 22
+#define CHECK_MINUTES 30
+#define MAX_WAKEUPS 8
+#define CHECK_TIMEOUT_MS (60 * 1000)
+#define ALERT_TIMEOUT_MS (2 * 60 * 1000)
 #define GROUP_COUNT 4
 #define INBOX_SIZE 640
 #define OUTBOX_SIZE 64
 
-typedef enum { PAGE_PROGRESS, PAGE_TREND, PAGE_GROUPS, PAGE_LOWEST, PAGE_COUNT } Page;
+typedef enum {
+  PAGE_PROGRESS,
+  PAGE_MACHINES,
+  PAGE_TREND,
+  PAGE_GROUPS,
+  PAGE_LOWEST,
+  PAGE_COUNT
+} Page;
 
 typedef struct {
   uint16_t time;     // in units of TREND_UNIT_S since the start of the trend
@@ -41,6 +60,11 @@ static Layer *s_canvas;
 static Progress s_progress;
 static char s_status[32];
 static char s_lowest[200];
+static char s_machines[PERSIST_STRING_MAX_LENGTH];
+static int32_t s_machines_at;
+static int32_t s_blocked_since;  // when the newest block began, 0 if no machine is blocked
+static char s_alert[32];
+static AppTimer *s_close_timer;  // set while the app is open only because it woke up by itself
 static Page s_page;
 
 static void prv_draw_text(GContext *ctx, const char *text, const char *font_key, GRect box,
@@ -53,13 +77,13 @@ static void prv_draw_text(GContext *ctx, const char *text, const char *font_key,
 static void prv_format_age(char *buffer, size_t size, int32_t then) {
   int minutes = (time(NULL) - then) / 60;
   if (minutes < 1) {
-    snprintf(buffer, size, "Analyzed just now");
+    snprintf(buffer, size, "just now");
   } else if (minutes < 60) {
-    snprintf(buffer, size, "Analyzed %d min ago", minutes);
+    snprintf(buffer, size, "%d min ago", minutes);
   } else if (minutes < 48 * 60) {
-    snprintf(buffer, size, "Analyzed %d h ago", minutes / 60);
+    snprintf(buffer, size, "%d h ago", minutes / 60);
   } else {
-    snprintf(buffer, size, "Analyzed %d days ago", minutes / (24 * 60));
+    snprintf(buffer, size, "%d days ago", minutes / (24 * 60));
   }
 }
 
@@ -257,8 +281,55 @@ static void prv_draw_lowest_page(GContext *ctx, GRect bounds) {
   }
 }
 
+static void prv_draw_machines_page(GContext *ctx, GRect bounds) {
+  const int row_height = 42;
+  const int indent = 16;
+  int w = bounds.size.w - 2 * MARGIN;
+  int y = CONTENT_TOP - 4;
+  const char *line = s_machines;
+  if (!*line) {
+    prv_draw_text(ctx, "No commits fetched yet", FONT_KEY_GOTHIC_24, GRect(MARGIN, 80, w, 60),
+                  GTextAlignmentCenter, GColorWhite);
+    return;
+  }
+  // Each line is a time, a space, a name, a tab and what the last commit did.
+  while (*line) {
+    char row[80];
+    char age[16];
+    size_t length = strcspn(line, "\n");
+    snprintf(row, sizeof(row), "%.*s", (int)length, line);
+    char *name = strchr(row, ' ');
+    char *detail = strchr(row, '\t');
+    if (name && detail) {
+      *name++ = '\0';
+      *detail++ = '\0';
+      int32_t then = atoi(row);
+      bool recent = time(NULL) - then < RECENT_S;
+      bool blocked = detail[0] == '!';
+      prv_format_age(age, sizeof(age), then);
+      graphics_context_set_fill_color(
+          ctx, blocked ? GColorRed : recent ? GColorMalachite : GColorDarkGray);
+      graphics_fill_circle(ctx, GPoint(MARGIN + 5, y + 13), 5);
+      GRect top = GRect(MARGIN + indent, y, w - indent, 22);
+      prv_draw_text(ctx, name, FONT_KEY_GOTHIC_18_BOLD, top, GTextAlignmentLeft, GColorWhite);
+      prv_draw_text(ctx, age, FONT_KEY_GOTHIC_18, top, GTextAlignmentRight,
+                    recent ? GColorMalachite : GColorLightGray);
+      prv_draw_text(ctx, blocked ? detail + 1 : detail, FONT_KEY_GOTHIC_14,
+                    GRect(MARGIN + indent, y + 20, w - indent, 18), GTextAlignmentLeft,
+                    blocked ? GColorSunsetOrange : GColorLightGray);
+    }
+    y += row_height;
+    line += length;
+    if (*line) {
+      line++;
+    }
+  }
+}
+
 static void prv_draw_canvas(Layer *layer, GContext *ctx) {
-  static const char *const titles[PAGE_COUNT] = { "GTA3 Uplift", "Trend", "Files", "Lowest" };
+  static const char *const titles[PAGE_COUNT] = {
+    "GTA3 Uplift", "Machines", "Trend", "Files", "Lowest"
+  };
   GRect bounds = layer_get_bounds(layer);
   int w = bounds.size.w - 2 * MARGIN;
   char text[32];
@@ -269,8 +340,15 @@ static void prv_draw_canvas(Layer *layer, GContext *ctx) {
   prv_draw_text(ctx, text, FONT_KEY_GOTHIC_18, GRect(MARGIN, 4, w, 24), GTextAlignmentRight,
                 GColorLightGray);
 
+  char age[16];
   text[0] = '\0';
-  if (s_progress.analyzed_at) {
+  if (s_page == PAGE_MACHINES) {
+    prv_draw_machines_page(ctx, bounds);
+    if (s_machines_at) {
+      prv_format_age(age, sizeof(age), s_machines_at);
+      snprintf(text, sizeof(text), "Checked %s", age);
+    }
+  } else if (s_progress.analyzed_at) {
     switch (s_page) {
       case PAGE_TREND:
         prv_draw_trend_page(ctx, bounds);
@@ -284,10 +362,17 @@ static void prv_draw_canvas(Layer *layer, GContext *ctx) {
       default:
         prv_draw_progress(ctx, bounds);
     }
-    prv_format_age(text, sizeof(text), s_progress.analyzed_at);
+    prv_format_age(age, sizeof(age), s_progress.analyzed_at);
+    snprintf(text, sizeof(text), "Analyzed %s", age);
   }
-  prv_draw_text(ctx, s_status[0] ? s_status : text, FONT_KEY_GOTHIC_18,
-                GRect(MARGIN, bounds.size.h - 26, w, 24), GTextAlignmentCenter, GColorLightGray);
+  GRect footer = GRect(MARGIN, bounds.size.h - 26, w, 24);
+  if (s_alert[0]) {
+    prv_draw_text(ctx, s_alert, FONT_KEY_GOTHIC_18_BOLD, footer, GTextAlignmentCenter,
+                  GColorChromeYellow);
+  } else {
+    prv_draw_text(ctx, s_status[0] ? s_status : text, FONT_KEY_GOTHIC_18, footer,
+                  GTextAlignmentCenter, GColorLightGray);
+  }
 }
 
 static void prv_set_status(const char *status) {
@@ -299,6 +384,98 @@ static void prv_read_int(DictionaryIterator *message, uint32_t key, int32_t *val
   Tuple *tuple = dict_find(message, key);
   if (tuple) {
     *value = tuple->value->int32;
+  }
+}
+
+static bool prv_is_day(time_t when) {
+  int hour = localtime(&when)->tm_hour;
+  return hour >= DAY_START_HOUR && hour < DAY_END_HOUR;
+}
+
+// Plans the next checks. Each launch plans them all again, so that one missed check, for
+// example because the watch was off, does not end them.
+static void prv_schedule_checks(void) {
+  const int step = CHECK_MINUTES * 60;
+  time_t next = time(NULL) + 2 * 60;
+  struct tm *local = localtime(&next);
+  next += step - (local->tm_min * 60 + local->tm_sec) % step;
+
+  wakeup_cancel_all();
+  for (int planned = 0; planned < MAX_WAKEUPS; next += step) {
+    if (prv_is_day(next)) {
+      WakeupId id = wakeup_schedule(next, 0, false);
+      if (id < 0) {
+        APP_LOG(APP_LOG_LEVEL_WARNING, "Check not planned: %d", (int)id);
+      }
+      planned++;
+    }
+  }
+}
+
+static void prv_close(void *context) {
+  s_close_timer = NULL;
+  exit_reason_set(APP_EXIT_ACTION_PERFORMED_SUCCESSFULLY);
+  window_stack_pop_all(false);
+}
+
+static void prv_show_alert(Page page, const char *text, const uint32_t *segments, int count) {
+  APP_LOG(APP_LOG_LEVEL_INFO, "Alert: %s", text);
+  snprintf(s_alert, sizeof(s_alert), "%s", text);
+  s_page = page;
+  vibes_enqueue_custom_pattern((VibePattern) { .durations = segments, .num_segments = count });
+  light_enable_interaction();
+  layer_mark_dirty(s_canvas);
+}
+
+// Buzzes for news. At night nothing is marked as seen, so the news waits until the day.
+static bool prv_alert_if_news(void) {
+  static const uint32_t milestone_buzz[] = { 150, 100, 150, 100, 400 };
+  static const uint32_t blocked_buzz[] = { 900, 200, 900, 200, 900, 200, 900 };
+  if (!prv_is_day(time(NULL))) {
+    return false;
+  }
+  if (s_blocked_since > persist_read_int(PERSIST_KEY_BLOCKED_SEEN)) {
+    persist_write_int(PERSIST_KEY_BLOCKED_SEEN, s_blocked_since);
+    prv_show_alert(PAGE_MACHINES, "A machine needs you", blocked_buzz,
+                   ARRAY_LENGTH(blocked_buzz));
+    return true;  // a milestone waits for the next check
+  }
+  if (!s_progress.files_total) {
+    return false;
+  }
+  int milestone = s_progress.files_done / MILESTONE_FILES * MILESTONE_FILES;
+  bool first_time = !persist_exists(PERSIST_KEY_MILESTONE);
+  if (!first_time && milestone <= persist_read_int(PERSIST_KEY_MILESTONE)) {
+    return false;
+  }
+  persist_write_int(PERSIST_KEY_MILESTONE, milestone);
+  if (first_time) {
+    return false;
+  }
+  char text[32];
+  snprintf(text, sizeof(text), "%d files at 10!", milestone);
+  prv_show_alert(PAGE_PROGRESS, text, milestone_buzz, ARRAY_LENGTH(milestone_buzz));
+  return true;
+}
+
+static void prv_checked(void) {
+  bool alerted = prv_alert_if_news();
+  if (s_close_timer) {
+    if (alerted) {
+      app_timer_reschedule(s_close_timer, ALERT_TIMEOUT_MS);
+    } else {
+      app_timer_cancel(s_close_timer);
+      prv_close(NULL);
+    }
+  }
+}
+
+// After a button press the app stays open like any other.
+static void prv_user_is_here(void) {
+  s_alert[0] = '\0';
+  if (s_close_timer) {
+    app_timer_cancel(s_close_timer);
+    s_close_timer = NULL;
   }
 }
 
@@ -314,9 +491,24 @@ static size_t prv_read_bytes(DictionaryIterator *message, uint32_t key, void *va
 }
 
 static void prv_inbox_received(DictionaryIterator *message, void *context) {
+  if (dict_find(message, MESSAGE_KEY_CHECKED)) {
+    prv_checked();
+    return;
+  }
   Tuple *error = dict_find(message, MESSAGE_KEY_ERROR);
   if (error) {
     prv_set_status(error->value->cstring);
+    return;
+  }
+  Tuple *machines = dict_find(message, MESSAGE_KEY_MACHINES);
+  if (machines) {
+    snprintf(s_machines, sizeof(s_machines), "%s", machines->value->cstring);
+    prv_read_int(message, MESSAGE_KEY_MACHINES_AT, &s_machines_at);
+    prv_read_int(message, MESSAGE_KEY_BLOCKED_SINCE, &s_blocked_since);
+    persist_write_string(PERSIST_KEY_MACHINES, s_machines);
+    persist_write_int(PERSIST_KEY_MACHINES_AT, s_machines_at);
+    // The scores may still be on their way, so the status stays.
+    layer_mark_dirty(s_canvas);
     return;
   }
   // The current numbers and the trend come in separate messages.
@@ -354,7 +546,7 @@ static void prv_outbox_failed(DictionaryIterator *message, AppMessageResult reas
   prv_set_status("Phone not reached");
 }
 
-static void prv_select_handler(ClickRecognizerRef recognizer, void *context) {
+static void prv_request_refresh(void) {
   DictionaryIterator *message;
   if (app_message_outbox_begin(&message) != APP_MSG_OK) {
     return;
@@ -363,12 +555,25 @@ static void prv_select_handler(ClickRecognizerRef recognizer, void *context) {
   prv_set_status(app_message_outbox_send() == APP_MSG_OK ? "Updating..." : "Phone not reached");
 }
 
+static void prv_wakeup_handler(WakeupId id, int32_t cookie) {
+  // A check came while the app was open.
+  prv_schedule_checks();
+  prv_request_refresh();
+}
+
+static void prv_select_handler(ClickRecognizerRef recognizer, void *context) {
+  prv_user_is_here();
+  prv_request_refresh();
+}
+
 static void prv_up_handler(ClickRecognizerRef recognizer, void *context) {
+  prv_user_is_here();
   s_page = (s_page + PAGE_COUNT - 1) % PAGE_COUNT;
   layer_mark_dirty(s_canvas);
 }
 
 static void prv_down_handler(ClickRecognizerRef recognizer, void *context) {
+  prv_user_is_here();
   s_page = (s_page + 1) % PAGE_COUNT;
   layer_mark_dirty(s_canvas);
 }
@@ -394,6 +599,8 @@ static void prv_init(void) {
   // The last numbers are shown until the phone sends new ones.
   persist_read_data(PERSIST_KEY_PROGRESS, &s_progress, sizeof(s_progress));
   persist_read_string(PERSIST_KEY_LOWEST, s_lowest, sizeof(s_lowest));
+  persist_read_string(PERSIST_KEY_MACHINES, s_machines, sizeof(s_machines));
+  s_machines_at = persist_read_int(PERSIST_KEY_MACHINES_AT);
   snprintf(s_status, sizeof(s_status), "Updating...");
 
   s_window = window_create();
@@ -404,6 +611,12 @@ static void prv_init(void) {
     .unload = prv_window_unload,
   });
   window_stack_push(s_window, true);
+
+  wakeup_service_subscribe(prv_wakeup_handler);
+  prv_schedule_checks();
+  if (launch_reason() == APP_LAUNCH_WAKEUP) {
+    s_close_timer = app_timer_register(CHECK_TIMEOUT_MS, prv_close, NULL);
+  }
 
   app_message_register_inbox_received(prv_inbox_received);
   app_message_register_inbox_dropped(prv_inbox_dropped);
