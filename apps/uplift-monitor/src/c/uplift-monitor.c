@@ -7,16 +7,18 @@
 #define PERSIST_KEY_MACHINES_AT 6
 #define PERSIST_KEY_MILESTONE 7
 #define PERSIST_KEY_BLOCKED_SEEN 8
+#define PERSIST_KEY_SMELLS 9
+#define PERSIST_KEY_TOP_SMELLS 10
+#define PERSIST_KEY_SMELL_MILESTONE 11
 #define MARGIN 8
 #define CONTENT_TOP 34
 #define RING_SIZE 112
 #define RING_WIDTH 13
-#define CHART_TOP 78
-#define CHART_HEIGHT 84
 #define MAX_TREND_POINTS 40
 #define TREND_UNIT_S 600
 #define RECENT_S (2 * 60 * 60)
 #define MILESTONE_FILES 10
+#define MILESTONE_SMELLS 100
 #define DAY_START_HOUR 9  // no checks and no buzzing outside the day
 #define DAY_END_HOUR 22
 #define CHECK_MINUTES 30
@@ -29,6 +31,7 @@
 
 typedef enum {
   PAGE_PROGRESS,
+  PAGE_SMELLS,
   PAGE_MACHINES,
   PAGE_TREND,
   PAGE_GROUPS,
@@ -55,9 +58,19 @@ typedef struct {
   TrendPoint trend[MAX_TREND_POINTS];
 } Progress;
 
+typedef struct {
+  int32_t now;  // -1 until the phone has sent it
+  int32_t trend_count;
+  uint16_t trend[MAX_TREND_POINTS];  // at the times of the points in Progress
+} Smells;
+
+typedef int (*TrendValue)(int point);
+
 static Window *s_window;
 static Layer *s_canvas;
 static Progress s_progress;
+static Smells s_smells = { .now = -1 };
+static char s_top_smells[120];
 static char s_status[32];
 static char s_lowest[200];
 static char s_machines[PERSIST_STRING_MAX_LENGTH];
@@ -85,6 +98,10 @@ static void prv_format_age(char *buffer, size_t size, int32_t then) {
   } else {
     snprintf(buffer, size, "%d days ago", minutes / (24 * 60));
   }
+}
+
+static void prv_format_score(char *buffer, size_t size, int score) {
+  snprintf(buffer, size, "%d.%02d", score / 100, score % 100);
 }
 
 static void prv_draw_ring(GContext *ctx, GRect box, int percent) {
@@ -122,70 +139,137 @@ static void prv_draw_progress(GContext *ctx, GRect bounds) {
                 GTextAlignmentCenter, GColorWhite);
 }
 
-static int prv_chart_y(int average) {
-  return CHART_TOP + (1000 - average) * CHART_HEIGHT / 900;  // from 10 down to 1
+static int prv_average_at(int point) {
+  return s_progress.trend[point].average;
 }
 
-static void prv_draw_chart(GContext *ctx, GRect bounds) {
+static int prv_smells_at(int point) {
+  return s_smells.trend[point];
+}
+
+static void prv_draw_fetching(GContext *ctx, GRect bounds) {
+  prv_draw_text(ctx, "The trend is still being fetched", FONT_KEY_GOTHIC_24,
+                GRect(MARGIN, 80, bounds.size.w - 2 * MARGIN, 60), GTextAlignmentCenter,
+                GColorWhite);
+}
+
+// Fills the area under the trend, with the days of the first and last point below it.
+static void prv_draw_chart(GContext *ctx, GRect box, int count, TrendValue value_at, int low,
+                           int high) {
   const TrendPoint *points = s_progress.trend;
-  int count = s_progress.trend_count;
-  int w = bounds.size.w - 2 * MARGIN;
-  int bottom = CHART_TOP + CHART_HEIGHT;
+  int bottom = box.origin.y + box.size.h;
   int duration = points[count - 1].time;
 
   graphics_context_set_stroke_color(ctx, GColorMalachite);
-  for (int x = 0, i = 0; x < w; x++) {
-    int time = duration * x / (w - 1);
+  for (int x = 0, i = 0; x < box.size.w; x++) {
+    int time = duration * x / (box.size.w - 1);
     while (i < count - 2 && points[i + 1].time < time) {
       i++;
     }
     int span = points[i + 1].time - points[i].time;
-    int rise = points[i + 1].average - points[i].average;
-    int average = points[i].average + (span ? rise * (time - points[i].time) / span : rise);
-    graphics_draw_line(ctx, GPoint(MARGIN + x, prv_chart_y(average)), GPoint(MARGIN + x, bottom));
+    int rise = value_at(i + 1) - value_at(i);
+    int value = value_at(i) + (span ? rise * (time - points[i].time) / span : rise);
+    int y = bottom - (value - low) * box.size.h / (high - low);
+    graphics_draw_line(ctx, GPoint(box.origin.x + x, y), GPoint(box.origin.x + x, bottom));
   }
 
-  graphics_context_set_stroke_color(ctx, GColorChromeYellow);
-  for (int x = 0; x < w; x += 8) {
-    graphics_draw_line(ctx, GPoint(MARGIN + x, CHART_TOP), GPoint(MARGIN + x + 4, CHART_TOP));
-  }
-}
-
-static void prv_draw_trend_page(GContext *ctx, GRect bounds) {
-  char text[32];
-  int count = s_progress.trend_count;
-  int w = bounds.size.w - 2 * MARGIN;
-  if (count < 2) {
-    prv_draw_text(ctx, "The trend is still being fetched", FONT_KEY_GOTHIC_24,
-                  GRect(MARGIN, 80, w, 60), GTextAlignmentCenter, GColorWhite);
-    return;
-  }
-
-  const TrendPoint *points = s_progress.trend;
-  GRect top = GRect(MARGIN, CONTENT_TOP - 4, w, 34);
-  snprintf(text, sizeof(text), "%d.%02d", points[count - 1].average / 100,
-           points[count - 1].average % 100);
-  prv_draw_text(ctx, text, FONT_KEY_GOTHIC_28_BOLD, top, GTextAlignmentLeft, GColorWhite);
-  top.origin.y += 8;
-  snprintf(text, sizeof(text), "from %d.%02d", points[0].average / 100, points[0].average % 100);
-  prv_draw_text(ctx, text, FONT_KEY_GOTHIC_18, top, GTextAlignmentRight, GColorLightGray);
-  prv_draw_text(ctx, "10", FONT_KEY_GOTHIC_14, GRect(MARGIN, CHART_TOP - 17, w, 16),
-                GTextAlignmentLeft, GColorChromeYellow);
-
-  prv_draw_chart(ctx, bounds);
-
-  GRect axis = GRect(MARGIN, CHART_TOP + CHART_HEIGHT - 1, w, 18);
+  char text[16];
+  GRect axis = GRect(box.origin.x, bottom - 1, box.size.w, 18);
   time_t start = s_progress.trend_start;
-  time_t end = start + points[count - 1].time * TREND_UNIT_S;
+  time_t end = start + duration * TREND_UNIT_S;
   strftime(text, sizeof(text), "%d %b", localtime(&start));
   prv_draw_text(ctx, text, FONT_KEY_GOTHIC_14, axis, GTextAlignmentLeft, GColorLightGray);
   strftime(text, sizeof(text), "%d %b", localtime(&end));
   prv_draw_text(ctx, text, FONT_KEY_GOTHIC_14, axis, GTextAlignmentRight, GColorLightGray);
+}
+
+// The latest number large on the left, and the first one on the right.
+static void prv_draw_from_to(GContext *ctx, GRect bounds, const char *now, const char *start) {
+  char text[32];
+  GRect box = GRect(MARGIN, CONTENT_TOP - 4, bounds.size.w - 2 * MARGIN, 34);
+  prv_draw_text(ctx, now, FONT_KEY_GOTHIC_28_BOLD, box, GTextAlignmentLeft, GColorWhite);
+  box.origin.y += 8;
+  snprintf(text, sizeof(text), "from %s", start);
+  prv_draw_text(ctx, text, FONT_KEY_GOTHIC_18, box, GTextAlignmentRight, GColorLightGray);
+}
+
+static void prv_draw_smells_page(GContext *ctx, GRect bounds) {
+  int w = bounds.size.w - 2 * MARGIN;
+  int count = s_smells.trend_count;
+  if (s_smells.now < 0 || count < 2 || count != s_progress.trend_count) {
+    prv_draw_fetching(ctx, bounds);
+    return;
+  }
+
+  char now[16];
+  char start[16];
+  char text[32];
+  snprintf(now, sizeof(now), "%d left", (int)s_smells.now);
+  snprintf(start, sizeof(start), "%d", s_smells.trend[0]);
+  prv_draw_from_to(ctx, bounds, now, start);
+
+  int high = 1;
+  for (int i = 0; i < count; i++) {
+    high = s_smells.trend[i] > high ? s_smells.trend[i] : high;
+  }
+  prv_draw_chart(ctx, GRect(MARGIN, 66, w, 50), count, prv_smells_at, 0, high);
+
+  snprintf(text, sizeof(text), "Latest change %+d",
+           s_smells.trend[count - 1] - s_smells.trend[count - 2]);
+  prv_draw_text(ctx, text, FONT_KEY_GOTHIC_18_BOLD, GRect(MARGIN, 128, w, 22),
+                GTextAlignmentCenter, GColorWhite);
+
+  // Each line is a number, a space and a type of smell.
+  int y = 151;
+  for (const char *line = s_top_smells; *line; y += 16) {
+    char row[48];
+    size_t length = strcspn(line, "\n");
+    snprintf(row, sizeof(row), "%.*s", (int)length, line);
+    char *name = strchr(row, ' ');
+    if (name) {
+      *name++ = '\0';
+      GRect box = GRect(MARGIN, y, w, 16);
+      prv_draw_text(ctx, name, FONT_KEY_GOTHIC_14, box, GTextAlignmentLeft, GColorLightGray);
+      prv_draw_text(ctx, row, FONT_KEY_GOTHIC_14_BOLD, box, GTextAlignmentRight,
+                    GColorChromeYellow);
+    }
+    line += length;
+    if (*line) {
+      line++;
+    }
+  }
+}
+
+static void prv_draw_trend_page(GContext *ctx, GRect bounds) {
+  const GRect chart = GRect(MARGIN, 78, bounds.size.w - 2 * MARGIN, 84);
+  const TrendPoint *points = s_progress.trend;
+  int count = s_progress.trend_count;
+  if (count < 2) {
+    prv_draw_fetching(ctx, bounds);
+    return;
+  }
+
+  char now[16];
+  char start[16];
+  char text[32];
+  prv_format_score(now, sizeof(now), points[count - 1].average);
+  prv_format_score(start, sizeof(start), points[0].average);
+  prv_draw_from_to(ctx, bounds, now, start);
+  prv_draw_text(ctx, "10", FONT_KEY_GOTHIC_14, GRect(MARGIN, chart.origin.y - 17, 40, 16),
+                GTextAlignmentLeft, GColorChromeYellow);
+
+  prv_draw_chart(ctx, chart, count, prv_average_at, 100, 1000);
+  graphics_context_set_stroke_color(ctx, GColorChromeYellow);
+  for (int x = 0; x < chart.size.w; x += 8) {
+    graphics_draw_line(ctx, GPoint(MARGIN + x, chart.origin.y),
+                       GPoint(MARGIN + x + 4, chart.origin.y));
+  }
 
   int change = points[count - 1].average - points[count - 2].average;
-  snprintf(text, sizeof(text), "Latest change %c%d.%02d", change < 0 ? '-' : '+',
-           abs(change) / 100, abs(change) % 100);
-  prv_draw_text(ctx, text, FONT_KEY_GOTHIC_18_BOLD, GRect(MARGIN, axis.origin.y + 14, w, 24),
+  prv_format_score(now, sizeof(now), abs(change));
+  snprintf(text, sizeof(text), "Latest change %c%s", change < 0 ? '-' : '+', now);
+  prv_draw_text(ctx, text, FONT_KEY_GOTHIC_18_BOLD,
+                GRect(MARGIN, chart.origin.y + chart.size.h + 13, chart.size.w, 24),
                 GTextAlignmentCenter, GColorWhite);
 }
 
@@ -328,7 +412,7 @@ static void prv_draw_machines_page(GContext *ctx, GRect bounds) {
 
 static void prv_draw_canvas(Layer *layer, GContext *ctx) {
   static const char *const titles[PAGE_COUNT] = {
-    "GTA3 Uplift", "Machines", "Trend", "Files", "Lowest"
+    "GTA3 Uplift", "Smells", "Machines", "Trend", "Files", "Lowest"
   };
   GRect bounds = layer_get_bounds(layer);
   int w = bounds.size.w - 2 * MARGIN;
@@ -350,6 +434,9 @@ static void prv_draw_canvas(Layer *layer, GContext *ctx) {
     }
   } else if (s_progress.analyzed_at) {
     switch (s_page) {
+      case PAGE_SMELLS:
+        prv_draw_smells_page(ctx, bounds);
+        break;
       case PAGE_TREND:
         prv_draw_trend_page(ctx, bounds);
         break;
@@ -427,10 +514,27 @@ static void prv_show_alert(Page page, const char *text, const uint32_t *segments
   layer_mark_dirty(s_canvas);
 }
 
-// Buzzes for news. At night nothing is marked as seen, so the news waits until the day.
+// Remembers how far a milestone has come. True if it is better than ever before, but not the
+// first time, when there is nothing to compare with.
+static bool prv_is_new_milestone(uint32_t key, int milestone, bool lower_is_better) {
+  if (persist_exists(key)) {
+    int best = persist_read_int(key);
+    if (lower_is_better ? milestone >= best : milestone <= best) {
+      return false;
+    }
+    persist_write_int(key, milestone);
+    return true;
+  }
+  persist_write_int(key, milestone);
+  return false;
+}
+
+// Buzzes for one piece of news. Other news waits for the next check. At night nothing is
+// remembered, so the news waits until the day.
 static bool prv_alert_if_news(void) {
   static const uint32_t milestone_buzz[] = { 150, 100, 150, 100, 400 };
   static const uint32_t blocked_buzz[] = { 900, 200, 900, 200, 900, 200, 900 };
+  char text[32];
   if (!prv_is_day(time(NULL))) {
     return false;
   }
@@ -438,24 +542,22 @@ static bool prv_alert_if_news(void) {
     persist_write_int(PERSIST_KEY_BLOCKED_SEEN, s_blocked_since);
     prv_show_alert(PAGE_MACHINES, "A machine needs you", blocked_buzz,
                    ARRAY_LENGTH(blocked_buzz));
-    return true;  // a milestone waits for the next check
+    return true;
   }
-  if (!s_progress.files_total) {
-    return false;
+  int files = s_progress.files_done / MILESTONE_FILES * MILESTONE_FILES;
+  if (s_progress.files_total && prv_is_new_milestone(PERSIST_KEY_MILESTONE, files, false)) {
+    snprintf(text, sizeof(text), "%d files at 10!", files);
+    prv_show_alert(PAGE_PROGRESS, text, milestone_buzz, ARRAY_LENGTH(milestone_buzz));
+    return true;
   }
-  int milestone = s_progress.files_done / MILESTONE_FILES * MILESTONE_FILES;
-  bool first_time = !persist_exists(PERSIST_KEY_MILESTONE);
-  if (!first_time && milestone <= persist_read_int(PERSIST_KEY_MILESTONE)) {
-    return false;
+  // Rounded up, so that 2000 is reached when 2000 are left.
+  int smells = (s_smells.now + MILESTONE_SMELLS - 1) / MILESTONE_SMELLS * MILESTONE_SMELLS;
+  if (s_smells.now >= 0 && prv_is_new_milestone(PERSIST_KEY_SMELL_MILESTONE, smells, true)) {
+    snprintf(text, sizeof(text), "Only %d smells left!", (int)s_smells.now);
+    prv_show_alert(PAGE_SMELLS, text, milestone_buzz, ARRAY_LENGTH(milestone_buzz));
+    return true;
   }
-  persist_write_int(PERSIST_KEY_MILESTONE, milestone);
-  if (first_time) {
-    return false;
-  }
-  char text[32];
-  snprintf(text, sizeof(text), "%d files at 10!", milestone);
-  prv_show_alert(PAGE_PROGRESS, text, milestone_buzz, ARRAY_LENGTH(milestone_buzz));
-  return true;
+  return false;
 }
 
 static void prv_checked(void) {
@@ -522,6 +624,18 @@ static void prv_inbox_received(DictionaryIterator *message, void *context) {
                  sizeof(s_progress.groups_now));
   prv_read_bytes(message, MESSAGE_KEY_GROUPS_START, s_progress.groups_start,
                  sizeof(s_progress.groups_start));
+  prv_read_int(message, MESSAGE_KEY_SMELLS, &s_smells.now);
+  size_t smells_size = prv_read_bytes(message, MESSAGE_KEY_SMELL_TREND, s_smells.trend,
+                                      sizeof(s_smells.trend));
+  if (smells_size) {
+    s_smells.trend_count = smells_size / sizeof(s_smells.trend[0]);
+  }
+  persist_write_data(PERSIST_KEY_SMELLS, &s_smells, sizeof(s_smells));
+  Tuple *top_smells = dict_find(message, MESSAGE_KEY_TOP_SMELLS);
+  if (top_smells) {
+    snprintf(s_top_smells, sizeof(s_top_smells), "%s", top_smells->value->cstring);
+    persist_write_string(PERSIST_KEY_TOP_SMELLS, s_top_smells);
+  }
   size_t trend_size = prv_read_bytes(message, MESSAGE_KEY_TREND, s_progress.trend,
                                      sizeof(s_progress.trend));
   if (trend_size) {
@@ -598,6 +712,8 @@ static void prv_window_unload(Window *window) {
 static void prv_init(void) {
   // The last numbers are shown until the phone sends new ones.
   persist_read_data(PERSIST_KEY_PROGRESS, &s_progress, sizeof(s_progress));
+  persist_read_data(PERSIST_KEY_SMELLS, &s_smells, sizeof(s_smells));
+  persist_read_string(PERSIST_KEY_TOP_SMELLS, s_top_smells, sizeof(s_top_smells));
   persist_read_string(PERSIST_KEY_LOWEST, s_lowest, sizeof(s_lowest));
   persist_read_string(PERSIST_KEY_MACHINES, s_machines, sizeof(s_machines));
   s_machines_at = persist_read_int(PERSIST_KEY_MACHINES_AT);

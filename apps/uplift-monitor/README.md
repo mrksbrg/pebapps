@@ -5,12 +5,14 @@ Health 10. Up and Down change the screen, Select fetches the numbers again.
 
 1. **GTA3 Uplift**: the share of the lines that are in files at 10, the number of those
    files, and the average weighted by lines
-2. **Machines**: the last refactoring step each machine has pushed to GitHub, with the
+2. **Smells**: how many code smells are left, their trend since the start, and the three
+   most common types. Every file below 10 has at least one, and a file at 10 has none.
+3. **Machines**: the last refactoring step each machine has pushed to GitHub, with the
    file's score before and after. For the desktop, which tests for the others, the last
    commit. Green means less than 2 hours old.
-3. **Trend**: the average in every analysis since the campaign began
-4. **Files**: how many files are at 10, 9 to 10, 4 to 9 and below 4, at the start and now
-5. **Lowest**: the five files with the lowest score
+4. **Trend**: the average in every analysis since the campaign began
+5. **Files**: how many files are at 10, 9 to 10, 4 to 9 and below 4, at the start and now
+6. **Lowest**: the five files with the lowest score
 
 Files are counted as on the campaign's dashboard: those already at 10 before the campaign,
 the test harness and the files that no machine can compile are left out. CodeScene analyzes
@@ -26,7 +28,7 @@ new analyses.
 The watch opens the app every 30 minutes from 9:00 to 21:30, checks for news, and closes it
 again. It never buzzes from 22:00 to 9:00: news from the night waits until 9:00.
 
-- Every 10th file that reaches 10: a short buzz.
+- Every 10th file that reaches 10, and every 100 smells removed: a short buzz.
 - A machine is blocked and needs a person: a long, strong buzz, once for each block. The
   machine turns red on the Machines screen.
 

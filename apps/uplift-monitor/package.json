@@ -37,7 +37,10 @@
       "MACHINES",
       "MACHINES_AT",
       "BLOCKED_SINCE",
-      "CHECKED"
+      "CHECKED",
+      "SMELLS",
+      "TOP_SMELLS",
+      "SMELL_TREND"
     ],
     "resources": {
       "media": []

@@ -11,12 +11,22 @@ var GOAL = 10;
 var LEFT_OUT = ['extras/harness.cpp', 'core/Frontend_PS2.cpp', 'core/FrontendTriggers.h',
   'save/MemoryCard.cpp', 'core/skyfs.c', 'rw/TexturePools.cpp', 'rw/MemoryHeap.cpp',
   'rw/RwPS2AlphaTest.cpp', 'rw/RwMatFX.cpp'];
+// These say that a file got worse lately. They are not smells in the code itself.
+var NOT_SMELLS = ['Code Health Degradations', 'Complexity Trend Growth'];
+// Names that are too long for the watch.
+var SHORT_NAMES = {
+  'Excess Number of Function Arguments': 'Too many arguments',
+  'String Heavy Function Arguments': 'String arguments',
+  'High Degree of Code Duplication': 'High duplication',
+  'Duplicated Function Blocks': 'Duplicated blocks'
+};
+var TOP_SMELL_COUNT = 3;
 var PAGE_SIZE = 200; // the most CodeScene gives at once
 var LOWEST_COUNT = 5;
 var MAX_TREND_POINTS = 40; // the watch has room for this many
 var TREND_UNIT_S = 600;
 var TOKEN_KEY = 'codescene-token';
-var SAVED_KEY = 'analyses-1'; // raise the number when summarize() changes
+var SAVED_KEY = 'analyses-2'; // raise the number when summarize() changes
 var TIMEOUT_MS = 20000; // per request
 
 var refreshing = false;
@@ -109,12 +119,27 @@ function pathsAtGoal(files) {
   });
 }
 
+// The number of smells by type. CodeScene counts most types by place, and a few by file.
+function countSmells(files) {
+  var counts = {};
+  files.forEach(function(file) {
+    (file.code_health_rule_violations || []).forEach(function(violation) {
+      var name = violation.code_smell;
+      if (NOT_SMELLS.indexOf(name) < 0) {
+        counts[name] = (counts[name] || 0) + (violation.count || 1);
+      }
+    });
+  });
+  return counts;
+}
+
 // The numbers the watch needs from one analysis. Small enough to keep on the phone.
 // Files that were at the goal before the campaign are not counted, as on its dashboard.
 function summarize(analysis, files, doneBefore) {
-  var scored = gameFiles(files).filter(function(file) {
+  var counted = gameFiles(files).filter(function(file) {
     return doneBefore.indexOf(file.path) < 0;
-  }).map(function(file) {
+  });
+  var scored = counted.map(function(file) {
     return { name: file.name, score: file.code_health.current_score, lines: file.lines_of_code };
   });
   if (!scored.length) {
@@ -135,12 +160,20 @@ function summarize(analysis, files, doneBefore) {
   scored.sort(function(a, b) {
     return a.score - b.score;
   });
+  var smells = countSmells(counted);
+  var smellNames = Object.keys(smells).sort(function(a, b) {
+    return smells[b] - smells[a];
+  });
   return {
     time: Math.floor(Date.parse(analysis.analysistime) / 1000),
     average: Math.round(100 * weightedScore / lines),
     // Rounded down, so that 100% means finished.
     percent: Math.floor(100 * linesDone / lines),
     groups: groups,
+    smells: smellNames.reduce(function(sum, name) { return sum + smells[name]; }, 0),
+    topSmells: smellNames.slice(0, TOP_SMELL_COUNT).map(function(name) {
+      return smells[name] + ' ' + (SHORT_NAMES[name] || name).slice(0, 30);
+    }).join('\n'),
     lowest: scored.slice(0, LOWEST_COUNT).filter(function(file) {
       return file.score < GOAL;
     }).map(function(file) {
@@ -165,23 +198,28 @@ function currentMessage(summary) {
     AVERAGE: summary.average,
     ANALYZED_AT: summary.time,
     GROUPS_NOW: uint16s(summary.groups),
+    SMELLS: summary.smells,
+    TOP_SMELLS: summary.topSmells,
     LOWEST: summary.lowest
   };
 }
 
-// The trend as pairs: time since the start, average. Takes summaries from old to new.
+// The trend as pairs: time since the start, average. The smells of the same analyses. Takes summaries from old to new.
 function trendMessage(summaries) {
   var start = summaries[0].time;
   var count = Math.min(summaries.length, MAX_TREND_POINTS);
   var numbers = [];
+  var smells = [];
   for (var i = 0; i < count; i++) {
     // Spreads the points evenly, and keeps the first and the last.
     var s = summaries[count < 2 ? 0 : Math.round(i * (summaries.length - 1) / (count - 1))];
     numbers.push(Math.floor((s.time - start) / TREND_UNIT_S), s.average);
+    smells.push(s.smells);
   }
   return {
     TREND_START: start,
     TREND: uint16s(numbers),
+    SMELL_TREND: uint16s(smells),
     GROUPS_START: uint16s(summaries[0].groups)
   };
 }
@@ -326,6 +364,8 @@ function refresh() {
   refreshMachines(done);
   refreshHealth(done);
 }
+
+localStorage.removeItem('analyses-1'); // from an older version
 
 Pebble.addEventListener('ready', refresh);
 Pebble.addEventListener('appmessage', refresh);
