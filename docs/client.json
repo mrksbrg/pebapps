@@ -1,0 +1,10 @@
+{
+  "client_id": "https://mrksbrg.github.io/pebapps/client.json",
+  "client_name": "Pebble apps by mrksbrg",
+  "client_uri": "https://github.com/mrksbrg/pebapps",
+  "redirect_uris": ["https://mrksbrg.github.io/pebapps/login.html"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none",
+  "scope": "remote-mcp.read"
+}

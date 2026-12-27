@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Log in to CodeScene</title>
+<style>
+  body { font: 17px system-ui, sans-serif; margin: 24px; background: #111; color: #eee; }
+  a { display: block; margin: 16px 0; padding: 14px; border-radius: 6px; background: #5f5; color: #111; text-align: center; text-decoration: none; font-weight: 700; }
+  p { overflow-wrap: anywhere; }
+</style>
+</head>
+<body>
+<h2 id="title">Log in to CodeScene</h2>
+<p id="text">The Pebble app gets read access to your CodeScene projects. You log in on CodeScene's own page, and this page never sees your password.</p>
+<a id="go" href="#" hidden></a>
+<script>
+// The login page of the Pebble apps (OAuth 2.1 with PKCE). CodeScene sends the user back
+// here with a code, and this page hands it to the Pebble app, which trades it for a login.
+const CLIENT_ID = 'https://mrksbrg.github.io/pebapps/client.json';
+const REDIRECT_URI = 'https://mrksbrg.github.io/pebapps/login.html';
+const ISSUER = 'https://codescene.io';
+const PENDING_KEY = 'pebapps-login';
+
+const $ = (id) => document.getElementById(id);
+const show = (title, text, label, href) => {
+  $('title').textContent = title;
+  $('text').textContent = text;
+  $('go').hidden = !label;
+  if (label) { $('go').textContent = label; $('go').href = href; }
+};
+const base64url = (bytes) => btoa(String.fromCharCode(...new Uint8Array(bytes)))
+  .replace(/\+/g, '-').replace(/\//g, '_').replace(/=/g, '');
+const random = (length) => base64url(crypto.getRandomValues(new Uint8Array(length)));
+
+// Where to hand over the code: the phone app, or the emulator on this computer. Nothing else,
+// because whoever gets the code and the verifier gets the login.
+function returnAddress(asked) {
+  return /^http:\/\/localhost:\d+\/close\?$/.test(asked || '') ? asked : 'pebblejs://close#';
+}
+
+async function start(params) {
+  const pending = { state: random(16), verifier: random(48), back: returnAddress(params.get('return_to')) };
+  localStorage.setItem(PENDING_KEY, JSON.stringify(pending));
+  const challenge = base64url(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pending.verifier)));
+  const query = new URLSearchParams({
+    response_type: 'code',
+    client_id: CLIENT_ID,
+    redirect_uri: REDIRECT_URI,
+    scope: 'remote-mcp.read',
+    state: pending.state,
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    resource: ISSUER + '/mcp',
+  });
+  show($('title').textContent, $('text').textContent, 'Continue to CodeScene', `${ISSUER}/oauth2/auth?${query}`);
+}
+
+function finish(params) {
+  const pending = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
+  localStorage.removeItem(PENDING_KEY);
+  history.replaceState(null, '', location.pathname);
+  const again = 'login.html';
+  if (!pending || params.get('state') !== pending.state ||
+      (params.get('iss') && params.get('iss') !== ISSUER)) {
+    show('Login failed', 'This answer does not belong to a login started here.', 'Try again', again);
+    return;
+  }
+  if (!params.get('code')) {
+    show('Login failed', params.get('error_description') || params.get('error') || 'No code came back.', 'Try again', again);
+    return;
+  }
+  const result = { code: params.get('code'), verifier: pending.verifier };
+  const target = pending.back + encodeURIComponent(JSON.stringify(result));
+  show('Logged in', 'Going back to the Pebble app. If nothing happens, tap the button.', 'Back to the Pebble app', target);
+  location.href = target;
+}
+
+const params = new URLSearchParams(location.search);
+if (params.has('code') || params.has('error')) finish(params); else start(params);
+</script>
+</body>
+</html>
