@@ -10,6 +10,7 @@ Apps and watchfaces for the Pebble Time 2 (build platform `emery`).
 | App | What it does |
 | --- | --- |
 | [starter-face](apps/starter-face) | Minimal watchface with time and date |
+| [button-test](apps/button-test) | Counter app for testing buttons, vibration, and installs |
 
 ## Set up the SDK (once)
 
