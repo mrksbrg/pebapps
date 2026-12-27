@@ -1,0 +1,37 @@
+{
+  "name": "uplift-monitor",
+  "author": "Markus",
+  "version": "1.0.0",
+  "keywords": [
+    "pebble-app"
+  ],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "GTA3 Uplift",
+    "uuid": "41fdc12b-5b73-4206-8ed7-168df0516f3c",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": [
+      "emery"
+    ],
+    "capabilities": [
+      "configurable"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "messageKeys": [
+      "REFRESH",
+      "ERROR",
+      "FILES_DONE",
+      "FILES_TOTAL",
+      "LINES_DONE_PERCENT",
+      "AVERAGE",
+      "FETCHED_AT"
+    ],
+    "resources": {
+      "media": []
+    }
+  }
+}

@@ -11,6 +11,7 @@ Apps and watchfaces for the Pebble Time 2 (build platform `emery`).
 | --- | --- |
 | [starter-face](apps/starter-face) | Minimal watchface with time and date |
 | [button-test](apps/button-test) | Counter app for testing buttons, vibration, and installs |
+| [uplift-monitor](apps/uplift-monitor) | Progress of the GTA3 campaign toward Code Health 10 |
 
 ## Set up the SDK (once)
 
