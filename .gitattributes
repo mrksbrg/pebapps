@@ -1,0 +1,4 @@
+# The SDK runs in WSL, so keep Unix line endings even when editing on Windows.
+* text=auto eol=lf
+*.png binary
+*.ttf binary
