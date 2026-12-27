@@ -1,13 +1,22 @@
-// Works out from CodeScene's file scores how much of the game code has reached the goal,
-// and passes it to the watch.
+// Works out from CodeScene's file scores how far the game code has come toward the goal,
+// now and in every analysis since the campaign began, and passes it to the watch.
 var settingsUrl = require('./settings');
 
-var FILES_URL = 'https://api.codescene.io/v2/projects/87738/analyses/latest/files'; // _GTA3-uplift
+var ANALYSES_URL = 'https://api.codescene.io/v2/projects/87738/analyses'; // _GTA3-uplift
 var GAME_CODE = 'gta3-decomp/src/';
+var CAMPAIGN_START = '2026-12-23';
 var GOAL = 10;
+// The campaign leaves these out: its own test harness, and files that no machine can compile.
+var LEFT_OUT = ['extras/harness.cpp', 'core/Frontend_PS2.cpp', 'core/FrontendTriggers.h',
+  'save/MemoryCard.cpp', 'core/skyfs.c', 'rw/TexturePools.cpp', 'rw/MemoryHeap.cpp',
+  'rw/RwPS2AlphaTest.cpp', 'rw/RwMatFX.cpp'];
 var PAGE_SIZE = 200; // the most CodeScene gives at once
+var LOWEST_COUNT = 5;
+var MAX_TREND_POINTS = 40; // the watch has room for this many
+var TREND_UNIT_S = 600;
 var TOKEN_KEY = 'codescene-token';
-var TIMEOUT_MS = 20000; // per page
+var SAVED_KEY = 'analyses-1'; // raise the number when summarize() changes
+var TIMEOUT_MS = 20000; // per request
 
 var refreshing = false;
 
@@ -17,15 +26,15 @@ function send(message) {
   });
 }
 
-// Calls back with an error text for the watch, or with null and the page.
-function getPage(token, number, callback) {
+// Calls back with an error text for the watch, or with null and the answer.
+function getJson(token, url, callback) {
   var xhr = new XMLHttpRequest();
   var done = false;
-  function finish(error, page) {
+  function finish(error, answer) {
     if (!done) {
       done = true;
       clearTimeout(timer);
-      callback(error, page);
+      callback(error, answer);
     }
   }
   var timer = setTimeout(function() {
@@ -42,56 +51,147 @@ function getPage(token, number, callback) {
       finish('CodeScene error ' + xhr.status);
       return;
     }
-    var page;
+    var answer;
     try {
-      page = JSON.parse(xhr.responseText);
+      answer = JSON.parse(xhr.responseText);
     } catch (e) {
       finish('Unexpected answer');
       return;
     }
-    finish(null, page);
+    finish(null, answer);
   };
   xhr.onerror = function() {
     finish('CodeScene not reached');
   };
-  xhr.open('GET', FILES_URL + '?page_size=' + PAGE_SIZE + '&page=' + number);
+  xhr.open('GET', url);
   xhr.setRequestHeader('Authorization', 'Bearer ' + token);
   xhr.setRequestHeader('Accept', 'application/json');
   xhr.send();
 }
 
-function newTotals() {
-  return { files: 0, filesDone: 0, lines: 0, linesDone: 0, weightedScore: 0 };
+// Calls back with an error text, or with null and all files of an analysis.
+function getFiles(token, analysisId, callback) {
+  var files = [];
+  function next(number) {
+    var url = ANALYSES_URL + '/' + analysisId + '/files?page_size=' + PAGE_SIZE +
+      '&page=' + number;
+    getJson(token, url, function(error, page) {
+      if (error) {
+        callback(error);
+        return;
+      }
+      files = files.concat(page.files);
+      if (number < page.max_pages) {
+        next(number + 1);
+      } else {
+        callback(null, files);
+      }
+    });
+  }
+  next(1);
 }
 
-function addFiles(totals, files) {
-  files.forEach(function(file) {
-    var score = file.code_health.current_score; // "-" for files without a score
-    if (typeof score !== 'number' || file.path.indexOf(GAME_CODE) !== 0) {
-      return;
-    }
-    totals.files++;
-    totals.lines += file.lines_of_code;
-    totals.weightedScore += score * file.lines_of_code;
-    if (score >= GOAL) {
-      totals.filesDone++;
-      totals.linesDone += file.lines_of_code;
-    }
+// The game code that has a score. The score is "-" for files that have none.
+function gameFiles(files) {
+  return files.filter(function(file) {
+    return typeof file.code_health.current_score === 'number' &&
+      file.path.indexOf(GAME_CODE) === 0 &&
+      LEFT_OUT.indexOf(file.path.slice(GAME_CODE.length)) < 0;
   });
 }
 
-function toMessage(totals) {
-  if (!totals.lines) {
-    return { ERROR: 'No game code found' };
+function pathsAtGoal(files) {
+  return gameFiles(files).filter(function(file) {
+    return file.code_health.current_score >= GOAL;
+  }).map(function(file) {
+    return file.path;
+  });
+}
+
+// The numbers the watch needs from one analysis. Small enough to keep on the phone.
+// Files that were at the goal before the campaign are not counted, as on its dashboard.
+function summarize(analysis, files, doneBefore) {
+  var scored = gameFiles(files).filter(function(file) {
+    return doneBefore.indexOf(file.path) < 0;
+  }).map(function(file) {
+    return { name: file.name, score: file.code_health.current_score, lines: file.lines_of_code };
+  });
+  if (!scored.length) {
+    return null;
+  }
+  var lines = 0;
+  var linesDone = 0;
+  var weightedScore = 0;
+  var groups = [0, 0, 0, 0]; // at the goal, 9 or more, 4 or more, below 4
+  scored.forEach(function(file) {
+    lines += file.lines;
+    weightedScore += file.score * file.lines;
+    if (file.score >= GOAL) {
+      linesDone += file.lines;
+    }
+    groups[file.score >= GOAL ? 0 : file.score >= 9 ? 1 : file.score >= 4 ? 2 : 3]++;
+  });
+  scored.sort(function(a, b) {
+    return a.score - b.score;
+  });
+  return {
+    time: Math.floor(Date.parse(analysis.analysistime) / 1000),
+    average: Math.round(100 * weightedScore / lines),
+    // Rounded down, so that 100% means finished.
+    percent: Math.floor(100 * linesDone / lines),
+    groups: groups,
+    lowest: scored.slice(0, LOWEST_COUNT).filter(function(file) {
+      return file.score < GOAL;
+    }).map(function(file) {
+      return file.score.toFixed(1) + ' ' + file.name.slice(0, 32);
+    }).join('\n')
+  };
+}
+
+function uint16s(numbers) {
+  var bytes = [];
+  numbers.forEach(function(number) {
+    bytes.push(number & 255, (number >> 8) & 255);
+  });
+  return bytes;
+}
+
+function currentMessage(summary) {
+  return {
+    FILES_DONE: summary.groups[0],
+    FILES_TOTAL: summary.groups.reduce(function(sum, count) { return sum + count; }, 0),
+    LINES_DONE_PERCENT: summary.percent,
+    AVERAGE: summary.average,
+    ANALYZED_AT: summary.time,
+    GROUPS_NOW: uint16s(summary.groups),
+    LOWEST: summary.lowest
+  };
+}
+
+// The trend as pairs: time since the start, average. Takes summaries from old to new.
+function trendMessage(summaries) {
+  var start = summaries[0].time;
+  var count = Math.min(summaries.length, MAX_TREND_POINTS);
+  var numbers = [];
+  for (var i = 0; i < count; i++) {
+    // Spreads the points evenly, and keeps the first and the last.
+    var s = summaries[count < 2 ? 0 : Math.round(i * (summaries.length - 1) / (count - 1))];
+    numbers.push(Math.floor((s.time - start) / TREND_UNIT_S), s.average);
   }
   return {
-    FILES_DONE: totals.filesDone,
-    FILES_TOTAL: totals.files,
-    // Rounded down, so that 100% means finished.
-    LINES_DONE_PERCENT: Math.floor(100 * totals.linesDone / totals.lines),
-    AVERAGE: Math.round(100 * totals.weightedScore / totals.lines),
-    FETCHED_AT: Math.floor(Date.now() / 1000)
+    TREND_START: start,
+    TREND: uint16s(numbers),
+    GROUPS_START: uint16s(summaries[0].groups)
   };
+}
+
+// Finished analyses never change, so what comes from them is fetched only once.
+function loadSaved() {
+  try {
+    return JSON.parse(localStorage.getItem(SAVED_KEY)) || { summaries: {} };
+  } catch (e) {
+    return { summaries: {} };
+  }
 }
 
 function refresh() {
@@ -103,36 +203,96 @@ function refresh() {
     send({ ERROR: 'Add token in phone app' });
     return;
   }
-  var totals = newTotals();
+  var saved = loadSaved();
   refreshing = true;
 
-  function finish(message) {
+  function finish(error) {
     refreshing = false;
-    send(message);
+    if (error) {
+      send({ ERROR: error });
+    }
   }
 
-  function next(number) {
-    getPage(token, number, function(error, page) {
-      if (error) {
-        finish({ ERROR: error });
-        return;
+  function save() {
+    localStorage.setItem(SAVED_KEY, JSON.stringify(saved));
+  }
+
+  function getDoneBefore(firstAnalysis, callback) {
+    if (saved.doneBefore) {
+      callback(null);
+      return;
+    }
+    getFiles(token, firstAnalysis.id, function(error, files) {
+      if (!error) {
+        saved.doneBefore = pathsAtGoal(files);
+        save();
       }
-      var message;
-      try {
-        addFiles(totals, page.files);
-        if (number < page.max_pages) {
-          next(number + 1);
-          return;
-        }
-        message = toMessage(totals);
-      } catch (e) {
-        console.log('Unexpected answer: ' + e);
-        message = { ERROR: 'Unexpected answer' };
-      }
-      finish(message);
+      callback(error);
     });
   }
-  next(1);
+
+  function getSummary(analysis, callback) {
+    if (saved.summaries[analysis.id]) {
+      callback(null, saved.summaries[analysis.id]);
+      return;
+    }
+    getFiles(token, analysis.id, function(error, files) {
+      var summary = error ? null : summarize(analysis, files, saved.doneBefore);
+      if (!summary) {
+        callback(error || 'No game code found');
+        return;
+      }
+      saved.summaries[analysis.id] = summary;
+      save();
+      callback(null, summary);
+    });
+  }
+
+  // Goes from the oldest analysis to the newest. The watch gets the trend at the end.
+  function getTrend(analyses, summaries) {
+    if (summaries.length === analyses.length) {
+      send(trendMessage(summaries));
+      finish();
+      return;
+    }
+    getSummary(analyses[summaries.length], function(error, summary) {
+      if (error) {
+        finish('Trend not complete');
+        return;
+      }
+      getTrend(analyses, summaries.concat(summary));
+    });
+  }
+
+  getJson(token, ANALYSES_URL + '?page_size=100', function(error, answer) {
+    if (error) {
+      finish(error);
+      return;
+    }
+    var analyses = answer.analyses.filter(function(analysis) {
+      return analysis.analysistime >= CAMPAIGN_START;
+    }).sort(function(a, b) {
+      return a.analysistime < b.analysistime ? -1 : 1;
+    });
+    if (!analyses.length) {
+      finish('No analysis found');
+      return;
+    }
+    getDoneBefore(analyses[0], function(error) {
+      if (error) {
+        finish(error);
+        return;
+      }
+      getSummary(analyses[analyses.length - 1], function(error, summary) {
+        if (error) {
+          finish(error);
+          return;
+        }
+        send(currentMessage(summary));
+        getTrend(analyses, []);
+      });
+    });
+  });
 }
 
 Pebble.addEventListener('ready', refresh);

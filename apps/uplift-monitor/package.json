@@ -28,7 +28,12 @@
       "FILES_TOTAL",
       "LINES_DONE_PERCENT",
       "AVERAGE",
-      "FETCHED_AT"
+      "ANALYZED_AT",
+      "GROUPS_NOW",
+      "GROUPS_START",
+      "TREND_START",
+      "TREND",
+      "LOWEST"
     ],
     "resources": {
       "media": []

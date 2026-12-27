@@ -1,14 +1,22 @@
 # GTA3 Uplift
 
-Shows how much of the game code (`src/`) in the CodeScene project `_GTA3-uplift` has
-reached Code Health 10:
+Shows how far the game code in the CodeScene project `_GTA3-uplift` has come toward Code
+Health 10. Up and Down change the screen, Select fetches the numbers again.
 
-- the ring: the share of the lines that are in files at 10
-- the number of files at 10, of all files with a score
-- the average Code Health, weighted by lines
+1. **GTA3 Uplift**: the share of the lines that are in files at 10, the number of those
+   files, and the average weighted by lines
+2. **Trend**: the average in every analysis since the campaign began
+3. **Files**: how many files are at 10, 9 to 10, 4 to 9 and below 4, at the start and now
+4. **Lowest**: the five files with the lowest score
 
-Select fetches the numbers again. They change only when CodeScene has analyzed the project
-again. The phone asks CodeScene's API directly, so no PC is needed.
+Files are counted as on the campaign's dashboard: those already at 10 before the campaign,
+the test harness and the files that no machine can compile are left out. CodeScene analyzes
+`master`, so work that is not merged yet is missing, and the numbers change only after a
+new analysis.
+
+The phone asks CodeScene's API directly, so no PC is needed. The first time, it fetches
+every analysis since the start, about 10 MB. It keeps the results and later fetches only
+new analyses.
 
 ## Set up
 
