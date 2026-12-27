@@ -26,9 +26,11 @@ new analyses.
 ## Buzzing
 
 The watch opens the app every 30 minutes from 9:00 to 21:30, checks for news, and closes it
-again. It never buzzes from 22:00 to 9:00: news from the night waits until 9:00.
+again. It buzzes only when a person has to do something, not for progress. It never buzzes from 22:00 to 9:00: news from the night waits until 9:00.
 
-- Every 10th file that reaches 10, and every 100 smells removed: a short buzz.
+- A new pull request in `mrksbrg/gta3-decomp` can be merged: a short buzz, once for each.
+  The first screen and the Machines screen show it until it is merged. A pull request with
+  conflicts does not count.
 - A machine is blocked and needs a person: a long, strong buzz, once for each block. The
   machine turns red on the Machines screen.
 

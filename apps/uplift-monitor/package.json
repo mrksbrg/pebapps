@@ -40,7 +40,9 @@
       "CHECKED",
       "SMELLS",
       "TOP_SMELLS",
-      "SMELL_TREND"
+      "SMELL_TREND",
+      "MERGE",
+      "MERGE_NEWEST"
     ],
     "resources": {
       "media": []

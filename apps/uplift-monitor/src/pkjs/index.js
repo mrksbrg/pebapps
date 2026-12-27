@@ -235,16 +235,20 @@ function loadSaved() {
 
 function refreshMachines(callback) {
   getMachines(function(machines) {
-    if (machines) {
-      send({
-        MACHINES: machines.lines,
-        MACHINES_AT: Math.floor(Date.now() / 1000),
-        BLOCKED_SINCE: machines.blockedSince
-      });
-    } else {
-      // The watch keeps the old ones, and shows when they were fetched.
-      console.log('GitHub gave no machines');
+    var message = { BLOCKED_SINCE: machines.blockedSince };
+    // The watch keeps the old ones if GitHub fails, and shows when they were fetched.
+    if (machines.lines) {
+      message.MACHINES = machines.lines;
+      message.MACHINES_AT = Math.floor(Date.now() / 1000);
     }
+    if (machines.ready) {
+      var ready = machines.ready;
+      message.MERGE = ready.length > 2 ? ready.length + ' PRs' : ready.map(function(number) {
+        return '#' + number;
+      }).join(' ');
+      message.MERGE_NEWEST = ready[ready.length - 1] || 0;
+    }
+    send(message);
     callback();
   });
 }

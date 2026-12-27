@@ -97,50 +97,64 @@ function getBlocked(callback) {
   });
 }
 
-// Calls back with the time of the newest block, 0 if there is none, and one line per machine:
-// time, space, name, tab, detail. A detail that starts with "!" says why the machine is blocked.
-// Calls back with nothing if GitHub fails.
+// The numbers of the pull requests that can be merged, oldest first. GitHub has a "merge" ref
+// only for those that are open and have no conflicts.
+function readyToMerge(refs) {
+  return (refs.match(/refs\/pull\/\d+\/merge/g) || []).map(function(ref) {
+    return Number(ref.split('/')[2]);
+  }).sort(function(a, b) {
+    return a - b;
+  });
+}
+
+// Calls back with:
+// - blockedSince: the time of the newest block, 0 if there is none
+// - ready: the numbers of the pull requests to merge, or null if GitHub fails
+// - lines: one line per machine, or null if GitHub fails: time, space, name, tab, detail.
+//   A detail that starts with "!" says why the machine is blocked.
 module.exports = function getMachines(callback) {
   getBlocked(function(blocked) {
-    getLines(blocked, function(lines) {
-      if (!lines) {
-        callback(null);
+    var result = {
+      blockedSince: Object.keys(blocked).reduce(function(max, lane) {
+        return Math.max(max, blocked[lane].since);
+      }, 0),
+      ready: null,
+      lines: null
+    };
+    getText(REPO_URL + '.git/info/refs?service=git-upload-pack', function(refs) {
+      if (!refs) {
+        callback(result);
         return;
       }
-      var newest = Object.keys(blocked).reduce(function(max, lane) {
-        return Math.max(max, blocked[lane].since);
-      }, 0);
-      callback({ lines: lines, blockedSince: newest });
+      result.ready = readyToMerge(refs);
+      getLines(refs, blocked, function(lines) {
+        result.lines = lines;
+        callback(result);
+      });
     });
   });
 };
 
-function getLines(blocked, callback) {
-  getText(REPO_URL + '.git/info/refs?service=git-upload-pack', function(refs) {
-    if (!refs) {
-      callback(null);
-      return;
-    }
-    var lines = [];
-    var left = MACHINES.length;
-    MACHINES.forEach(function(machine, i) {
-      var branch = machine.branch || currentBranch(refs, machine.lane);
-      getText(REPO_URL + '/commits/' + branch + '.atom', function(feed) {
-        var commits = feed ? parseFeed(feed) : [];
-        var steps = commits.filter(function(commit) {
-          return /^refactor\(/.test(commit.message);
-        });
-        var latest = !machine.branch && steps[0] || commits[0];
-        if (latest) {
-          var block = blocked[machine.lane];
-          var detail = (block ? '!' + block.what : describe(latest.message)).replace(/[^\x20-\x7e]/g, ' ');
-          lines[i] = latest.time + ' ' + machine.name + '\t' + detail.slice(0, MAX_DETAIL);
-        }
-        if (--left === 0) {
-          // One missing machine would look like a machine that is gone, so all or nothing.
-          callback(lines.filter(Boolean).length === MACHINES.length ? lines.join('\n') : null);
-        }
+function getLines(refs, blocked, callback) {
+  var lines = [];
+  var left = MACHINES.length;
+  MACHINES.forEach(function(machine, i) {
+    var branch = machine.branch || currentBranch(refs, machine.lane);
+    getText(REPO_URL + '/commits/' + branch + '.atom', function(feed) {
+      var commits = feed ? parseFeed(feed) : [];
+      var steps = commits.filter(function(commit) {
+        return /^refactor\(/.test(commit.message);
       });
+      var latest = !machine.branch && steps[0] || commits[0];
+      if (latest) {
+        var block = blocked[machine.lane];
+        var detail = (block ? '!' + block.what : describe(latest.message)).replace(/[^\x20-\x7e]/g, ' ');
+        lines[i] = latest.time + ' ' + machine.name + '\t' + detail.slice(0, MAX_DETAIL);
+      }
+      if (--left === 0) {
+        // One missing machine would look like a machine that is gone, so all or nothing.
+        callback(lines.filter(Boolean).length === MACHINES.length ? lines.join('\n') : null);
+      }
     });
   });
 }

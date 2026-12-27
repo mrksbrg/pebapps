@@ -5,11 +5,11 @@
 #define PERSIST_KEY_LOWEST 4
 #define PERSIST_KEY_MACHINES 5
 #define PERSIST_KEY_MACHINES_AT 6
-#define PERSIST_KEY_MILESTONE 7
 #define PERSIST_KEY_BLOCKED_SEEN 8
 #define PERSIST_KEY_SMELLS 9
 #define PERSIST_KEY_TOP_SMELLS 10
-#define PERSIST_KEY_SMELL_MILESTONE 11
+#define PERSIST_KEY_MERGE_SEEN 12
+#define PERSIST_KEY_MERGE 13
 #define MARGIN 8
 #define CONTENT_TOP 34
 #define RING_SIZE 112
@@ -17,8 +17,6 @@
 #define MAX_TREND_POINTS 40
 #define TREND_UNIT_S 600
 #define RECENT_S (2 * 60 * 60)
-#define MILESTONE_FILES 10
-#define MILESTONE_SMELLS 100
 #define DAY_START_HOUR 9  // no checks and no buzzing outside the day
 #define DAY_END_HOUR 22
 #define CHECK_MINUTES 30
@@ -76,6 +74,8 @@ static char s_lowest[200];
 static char s_machines[PERSIST_STRING_MAX_LENGTH];
 static int32_t s_machines_at;
 static int32_t s_blocked_since;  // when the newest block began, 0 if no machine is blocked
+static char s_merge[16];  // the pull requests to merge, empty if there are none
+static int32_t s_merge_newest;
 static char s_alert[32];
 static AppTimer *s_close_timer;  // set while the app is open only because it woke up by itself
 static Page s_page;
@@ -453,8 +453,12 @@ static void prv_draw_canvas(Layer *layer, GContext *ctx) {
     snprintf(text, sizeof(text), "Analyzed %s", age);
   }
   GRect footer = GRect(MARGIN, bounds.size.h - 26, w, 24);
-  if (s_alert[0]) {
-    prv_draw_text(ctx, s_alert, FONT_KEY_GOTHIC_18_BOLD, footer, GTextAlignmentCenter,
+  bool merge = s_merge[0] && (s_page == PAGE_PROGRESS || s_page == PAGE_MACHINES);
+  if (merge) {
+    snprintf(text, sizeof(text), "Ready to merge: %s", s_merge);
+  }
+  if (s_alert[0] || (merge && !s_status[0])) {
+    prv_draw_text(ctx, s_alert[0] ? s_alert : text, FONT_KEY_GOTHIC_18_BOLD, footer, GTextAlignmentCenter,
                   GColorChromeYellow);
   } else {
     prv_draw_text(ctx, s_status[0] ? s_status : text, FONT_KEY_GOTHIC_18, footer,
@@ -514,47 +518,32 @@ static void prv_show_alert(Page page, const char *text, const uint32_t *segments
   layer_mark_dirty(s_canvas);
 }
 
-// Remembers how far a milestone has come. True if it is better than ever before, but not the
-// first time, when there is nothing to compare with.
-static bool prv_is_new_milestone(uint32_t key, int milestone, bool lower_is_better) {
-  if (persist_exists(key)) {
-    int best = persist_read_int(key);
-    if (lower_is_better ? milestone >= best : milestone <= best) {
-      return false;
-    }
-    persist_write_int(key, milestone);
-    return true;
+// Remembers the newest news of a kind. True if it is newer than what was seen before.
+static bool prv_is_new(uint32_t key, int32_t newest) {
+  if (newest <= persist_read_int(key)) {
+    return false;
   }
-  persist_write_int(key, milestone);
-  return false;
+  persist_write_int(key, newest);
+  return true;
 }
 
-// Buzzes for one piece of news. Other news waits for the next check. At night nothing is
-// remembered, so the news waits until the day.
+// Buzzes only when a person has to do something, and for one thing at a time. The other waits
+// for the next check. At night nothing is remembered, so the news waits until the day.
 static bool prv_alert_if_news(void) {
-  static const uint32_t milestone_buzz[] = { 150, 100, 150, 100, 400 };
+  static const uint32_t merge_buzz[] = { 150, 100, 150, 100, 400 };
   static const uint32_t blocked_buzz[] = { 900, 200, 900, 200, 900, 200, 900 };
-  char text[32];
   if (!prv_is_day(time(NULL))) {
     return false;
   }
-  if (s_blocked_since > persist_read_int(PERSIST_KEY_BLOCKED_SEEN)) {
-    persist_write_int(PERSIST_KEY_BLOCKED_SEEN, s_blocked_since);
+  if (prv_is_new(PERSIST_KEY_BLOCKED_SEEN, s_blocked_since)) {
     prv_show_alert(PAGE_MACHINES, "A machine needs you", blocked_buzz,
                    ARRAY_LENGTH(blocked_buzz));
     return true;
   }
-  int files = s_progress.files_done / MILESTONE_FILES * MILESTONE_FILES;
-  if (s_progress.files_total && prv_is_new_milestone(PERSIST_KEY_MILESTONE, files, false)) {
-    snprintf(text, sizeof(text), "%d files at 10!", files);
-    prv_show_alert(PAGE_PROGRESS, text, milestone_buzz, ARRAY_LENGTH(milestone_buzz));
-    return true;
-  }
-  // Rounded up, so that 2000 is reached when 2000 are left.
-  int smells = (s_smells.now + MILESTONE_SMELLS - 1) / MILESTONE_SMELLS * MILESTONE_SMELLS;
-  if (s_smells.now >= 0 && prv_is_new_milestone(PERSIST_KEY_SMELL_MILESTONE, smells, true)) {
-    snprintf(text, sizeof(text), "Only %d smells left!", (int)s_smells.now);
-    prv_show_alert(PAGE_SMELLS, text, milestone_buzz, ARRAY_LENGTH(milestone_buzz));
+  if (prv_is_new(PERSIST_KEY_MERGE_SEEN, s_merge_newest)) {
+    char text[32];
+    snprintf(text, sizeof(text), "Ready to merge: %s", s_merge);
+    prv_show_alert(PAGE_MACHINES, text, merge_buzz, ARRAY_LENGTH(merge_buzz));
     return true;
   }
   return false;
@@ -602,13 +591,21 @@ static void prv_inbox_received(DictionaryIterator *message, void *context) {
     prv_set_status(error->value->cstring);
     return;
   }
-  Tuple *machines = dict_find(message, MESSAGE_KEY_MACHINES);
-  if (machines) {
-    snprintf(s_machines, sizeof(s_machines), "%s", machines->value->cstring);
-    prv_read_int(message, MESSAGE_KEY_MACHINES_AT, &s_machines_at);
+  if (dict_find(message, MESSAGE_KEY_BLOCKED_SINCE)) {
     prv_read_int(message, MESSAGE_KEY_BLOCKED_SINCE, &s_blocked_since);
-    persist_write_string(PERSIST_KEY_MACHINES, s_machines);
-    persist_write_int(PERSIST_KEY_MACHINES_AT, s_machines_at);
+    Tuple *merge = dict_find(message, MESSAGE_KEY_MERGE);
+    if (merge) {
+      snprintf(s_merge, sizeof(s_merge), "%s", merge->value->cstring);
+      prv_read_int(message, MESSAGE_KEY_MERGE_NEWEST, &s_merge_newest);
+      persist_write_string(PERSIST_KEY_MERGE, s_merge);
+    }
+    Tuple *machines = dict_find(message, MESSAGE_KEY_MACHINES);
+    if (machines) {
+      snprintf(s_machines, sizeof(s_machines), "%s", machines->value->cstring);
+      prv_read_int(message, MESSAGE_KEY_MACHINES_AT, &s_machines_at);
+      persist_write_string(PERSIST_KEY_MACHINES, s_machines);
+      persist_write_int(PERSIST_KEY_MACHINES_AT, s_machines_at);
+    }
     // The scores may still be on their way, so the status stays.
     layer_mark_dirty(s_canvas);
     return;
@@ -714,6 +711,7 @@ static void prv_init(void) {
   persist_read_data(PERSIST_KEY_PROGRESS, &s_progress, sizeof(s_progress));
   persist_read_data(PERSIST_KEY_SMELLS, &s_smells, sizeof(s_smells));
   persist_read_string(PERSIST_KEY_TOP_SMELLS, s_top_smells, sizeof(s_top_smells));
+  persist_read_string(PERSIST_KEY_MERGE, s_merge, sizeof(s_merge));
   persist_read_string(PERSIST_KEY_LOWEST, s_lowest, sizeof(s_lowest));
   persist_read_string(PERSIST_KEY_MACHINES, s_machines, sizeof(s_machines));
   s_machines_at = persist_read_int(PERSIST_KEY_MACHINES_AT);
